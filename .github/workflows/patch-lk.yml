@@ -1,0 +1,45 @@
+name: Patch X6885 LK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/**'
+      - 'lk_a.img'
+      - '.github/workflows/patch-lk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install capstone (disassembly check)
+        run: python3 -m pip install --quiet capstone
+
+      - name: Apply LK patch
+        run: python3 scripts/patch_lk.py lk_a.img lk_a_patched.img
+
+      - name: Verify diff
+        run: |
+          sha256sum lk_a.img lk_a_patched.img | tee sha256sums.txt
+          cmp -l lk_a.img lk_a_patched.img > cmp.txt || true
+          echo "changed bytes: $(wc -l < cmp.txt)"
+          cat cmp.txt
+          test -s cmp.txt
+
+      - name: Upload patched image
+        uses: actions/upload-artifact@v4
+        with:
+          name: lk_a_patched
+          path: |
+            lk_a_patched.img
+            sha256sums.txt
+          if-no-files-found: error
