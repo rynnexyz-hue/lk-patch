@@ -31,7 +31,12 @@ Only 17 bytes change in lk_a.img (5 words in the LK payload).
 No verification code / certificates are touched; unlocked seccfg required
 (same as any modified LK).
 
-Usage: patch_lk.py <input lk_a.img> <output image>
+Usage: patch_lk.py <input lk_a.img> <output image> [--allow-nonstock]
+
+Without --allow-nonstock the input must be the exact X6885 stock image
+(trimmed zero padding is accepted). With --allow-nonstock a different stock
+build is accepted only if the LK container header and every patch-site /
+anchor instruction still match; otherwise it is rejected.
 """
 
 from __future__ import annotations
@@ -74,12 +79,17 @@ def le32(data: bytes | bytearray, off: int) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    args = argv[1:]
+    allow_nonstock = False
+    if "--allow-nonstock" in args:
+        allow_nonstock = True
+        args = [a for a in args if a != "--allow-nonstock"]
+    if len(args) != 2:
         print(__doc__)
         return 2
 
-    src = Path(argv[1])
-    dst = Path(argv[2])
+    src = Path(args[0])
+    dst = Path(args[1])
 
     raw = src.read_bytes()
     print(f"input : {src} ({len(raw)} bytes)")
@@ -100,8 +110,11 @@ def main(argv: list[str]) -> int:
     sha = hashlib.sha256(raw).hexdigest()
     print(f"sha256: {sha}")
     if sha != EXPECTED_SRC_SHA256:
-        print(f"ERROR: input sha256 does not match expected stock image {EXPECTED_SRC_SHA256}")
-        return 1
+        if not allow_nonstock:
+            print(f"ERROR: input sha256 does not match expected stock image {EXPECTED_SRC_SHA256}")
+            print("       (a different stock build needs --allow-nonstock, and must still match all anchors/patch sites)")
+            return 1
+        print("WARNING: input sha256 is not the known stock image; continuing because --allow-nonstock was given")
 
     data = bytearray(raw)
 
