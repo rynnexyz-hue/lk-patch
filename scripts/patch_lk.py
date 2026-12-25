@@ -43,6 +43,8 @@ from pathlib import Path
 
 EXPECTED_SRC_SHA256 = "03971fc25eb14cce49f4f598434cae007090e10761f0f7611d531c3a8ff5872a"
 
+EXPECTED_SRC_SIZE = 0x400000
+
 LK_PAYLOAD_OFF = 0x200
 LK_PAYLOAD_SIZE = 0xE34F8
 
@@ -80,8 +82,22 @@ def main(argv: list[str]) -> int:
     dst = Path(argv[2])
 
     raw = src.read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
     print(f"input : {src} ({len(raw)} bytes)")
+
+    # Some dumps (for example OTA-extracted lk_a.img files) are trimmed to the
+    # last non-zero byte, dropping the zero padding at the end of the 4 MiB
+    # partition image. Pad back to the full size before hashing: a correct
+    # trimmed stock image then hashes to the exact expected stock sha256,
+    # while any wrong image still fails.
+    if len(raw) > EXPECTED_SRC_SIZE:
+        print(f"ERROR: input is {len(raw)} bytes, larger than {EXPECTED_SRC_SIZE} bytes")
+        return 1
+    if len(raw) < EXPECTED_SRC_SIZE:
+        pad = EXPECTED_SRC_SIZE - len(raw)
+        print(f"note  : short image, zero-padding {pad} bytes to {EXPECTED_SRC_SIZE} bytes")
+        raw = raw + b"\x00" * pad
+
+    sha = hashlib.sha256(raw).hexdigest()
     print(f"sha256: {sha}")
     if sha != EXPECTED_SRC_SHA256:
         print(f"ERROR: input sha256 does not match expected stock image {EXPECTED_SRC_SHA256}")
