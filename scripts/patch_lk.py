@@ -31,12 +31,14 @@ Only 17 bytes change in lk_a.img (5 words in the LK payload).
 No verification code / certificates are touched; unlocked seccfg required
 (same as any modified LK).
 
-Usage: patch_lk.py <input lk_a.img> <output image> [--allow-nonstock]
+Usage: patch_lk.py <input lk_a.img> <output image>
 
-Without --allow-nonstock the input must be the exact X6885 stock image
-(trimmed zero padding is accepted). With --allow-nonstock a different stock
-build is accepted only if the LK container header and every patch-site /
-anchor instruction still match; otherwise it is rejected.
+The input is accepted based on the bytes around/at the patch sites, not on a
+full-image sha256: the LK container header must be valid and every anchor and
+patch-site instruction must match the expected stock word. A different stock
+build is accepted if those words still match, and rejected as soon as any of
+them differs. Short images (zero padding trimmed at the end) are padded back
+to the 4 MiB partition size.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ import struct
 import sys
 from pathlib import Path
 
-EXPECTED_SRC_SHA256 = "03971fc25eb14cce49f4f598434cae007090e10761f0f7611d531c3a8ff5872a"
+KNOWN_STOCK_SHA256 = "03971fc25eb14cce49f4f598434cae007090e10761f0f7611d531c3a8ff5872a"
 
 EXPECTED_SRC_SIZE = 0x400000
 
@@ -79,26 +81,20 @@ def le32(data: bytes | bytearray, off: int) -> int:
 
 
 def main(argv: list[str]) -> int:
-    args = argv[1:]
-    allow_nonstock = False
-    if "--allow-nonstock" in args:
-        allow_nonstock = True
-        args = [a for a in args if a != "--allow-nonstock"]
-    if len(args) != 2:
+    if len(argv) != 3:
         print(__doc__)
         return 2
 
-    src = Path(args[0])
-    dst = Path(args[1])
+    src = Path(argv[1])
+    dst = Path(argv[2])
 
     raw = src.read_bytes()
     print(f"input : {src} ({len(raw)} bytes)")
 
     # Some dumps (for example OTA-extracted lk_a.img files) are trimmed to the
     # last non-zero byte, dropping the zero padding at the end of the 4 MiB
-    # partition image. Pad back to the full size before hashing: a correct
-    # trimmed stock image then hashes to the exact expected stock sha256,
-    # while any wrong image still fails.
+    # partition image. Pad back to the full partition size so the flashed
+    # image is complete.
     if len(raw) > EXPECTED_SRC_SIZE:
         print(f"ERROR: input is {len(raw)} bytes, larger than {EXPECTED_SRC_SIZE} bytes")
         return 1
@@ -108,21 +104,20 @@ def main(argv: list[str]) -> int:
         raw = raw + b"\x00" * pad
 
     sha = hashlib.sha256(raw).hexdigest()
-    print(f"sha256: {sha}")
-    if sha != EXPECTED_SRC_SHA256:
-        if not allow_nonstock:
-            print(f"ERROR: input sha256 does not match expected stock image {EXPECTED_SRC_SHA256}")
-            print("       (a different stock build needs --allow-nonstock, and must still match all anchors/patch sites)")
-            return 1
-        print("WARNING: input sha256 is not the known stock image; continuing because --allow-nonstock was given")
+    print(f"sha256: {sha}" + (" (known stock build)" if sha == KNOWN_STOCK_SHA256 else " (other build; validated by patch-site words)"))
 
     data = bytearray(raw)
+
+    min_payload = max([addr for addr, *_ in PATCHES] + [addr for addr, *_ in ANCHORS]) + 4
 
     magic, size = struct.unpack_from("<II", data, 0)
     name = bytes(data[8:40]).split(b"\x00", 1)[0]
     print(f"container[0]: magic=0x{magic:08x} name={name!r} size=0x{size:x}")
-    if magic != 0x58881688 or name != b"lk" or size != LK_PAYLOAD_SIZE:
+    if magic != 0x58881688 or name != b"lk":
         print("ERROR: unexpected LK container header")
+        return 1
+    if size < min_payload or LK_PAYLOAD_OFF + size > len(data):
+        print(f"ERROR: unexpected LK payload size 0x{size:x} (need >= 0x{min_payload:x} and within image)")
         return 1
 
     for addr, expect, label in ANCHORS:
